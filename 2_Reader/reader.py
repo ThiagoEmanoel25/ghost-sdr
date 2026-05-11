@@ -1,4 +1,5 @@
 import csv
+import re
 import requests
 import time
 import random
@@ -24,6 +25,8 @@ TAGS_PARA_REMOVER = [
     "button", "input", "select", "textarea"
 ]
 
+EMAIL_REGEX = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
+
 
 def extrair_contexto(url: str) -> str:
     """
@@ -33,7 +36,7 @@ def extrair_contexto(url: str) -> str:
     try:
         response = requests.get(url, headers=HEADERS, timeout=TIMEOUT)
         response.raise_for_status()
-        
+
         soup = BeautifulSoup(response.text, "html.parser")
 
         # Remove tudo que não é conteúdo útil
@@ -81,6 +84,37 @@ def extrair_contexto(url: str) -> str:
         return ""
 
 
+def extrair_email_do_site(url: str) -> str:
+    """
+    Tenta extrair um email de contato do site.
+    Busca na homepage e, se não encontrar, tenta /contato e /contact.
+    """
+    paginas = [url]
+    for sufixo in ["/contato", "/contact", "/fale-conosco"]:
+        paginas.append(url.rstrip("/") + sufixo)
+
+    for pagina in paginas:
+        try:
+            resp = requests.get(pagina, headers=HEADERS, timeout=TIMEOUT)
+            if resp.status_code != 200:
+                continue
+
+            # Busca emails no HTML bruto (pega mailto: e texto visível)
+            encontrados = EMAIL_REGEX.findall(resp.text)
+
+            # Filtra emails genéricos inúteis (imagens, tracking, etc.)
+            for email in encontrados:
+                email_lower = email.lower()
+                if any(x in email_lower for x in ["@sentry", "@wixpress", "@example", ".png", ".jpg", "noreply", "no-reply"]):
+                    continue
+                return email
+
+        except Exception:
+            continue
+
+    return ""
+
+
 def enriquecer_leads(input_file: str, output_file: str):
     # Lê o CSV existente
     with open(input_file, "r", encoding="utf-8") as f:
@@ -90,13 +124,16 @@ def enriquecer_leads(input_file: str, output_file: str):
         print("CSV vazio.")
         return
 
-    # Garante que a coluna contexto_site existe
+    # Garante que as colunas necessárias existem
     for lead in leads:
         if "contexto_site" not in lead:
             lead["contexto_site"] = ""
+        if "email" not in lead:
+            lead["email"] = ""
 
     total = len(leads)
     enriquecidos = 0
+    emails_encontrados = 0
     sem_site = 0
 
     for i, lead in enumerate(leads, 1):
@@ -129,9 +166,18 @@ def enriquecer_leads(input_file: str, output_file: str):
             lead["status"] = "sem_site"
             sem_site += 1
             print(f"  ✗ site inacessível")
+            time.sleep(random.uniform(1.5, 3.5))
+            continue
 
-        # Delay entre requisições para não sobrecarregar os servidores
-        # e não parecer um bot agressivo
+        # Tenta extrair email do site (só se ainda não tem)
+        if not lead.get("email"):
+            email = extrair_email_do_site(site)
+            if email:
+                lead["email"] = email
+                emails_encontrados += 1
+                print(f"  ✉ Email encontrado: {email}")
+
+        # Delay entre requisições
         time.sleep(random.uniform(1.5, 3.5))
 
     # Salva o CSV atualizado
@@ -142,9 +188,10 @@ def enriquecer_leads(input_file: str, output_file: str):
         writer.writerows(leads)
 
     print(f"\n✓ Enriquecimento concluído")
-    print(f"  Enriquecidos: {enriquecidos}")
-    print(f"  Sem site: {sem_site}")
-    print(f"  Total: {total}")
+    print(f"  Enriquecidos:       {enriquecidos}")
+    print(f"  Emails encontrados: {emails_encontrados}")
+    print(f"  Sem site:           {sem_site}")
+    print(f"  Total:              {total}")
 
 
 if __name__ == "__main__":
